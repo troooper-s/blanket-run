@@ -6,8 +6,7 @@ Blanket Run helps a volunteer group move donated blankets and jackets to the she
 
 - **Live app:** https://zy3don5230.execute-api.ap-south-1.amazonaws.com
 - **Built with:** AWS Lambda, Amazon API Gateway, Amazon DynamoDB, Amazon EventBridge, Python 3.12
-- **Live Demo:**https://drive.google.com/file/d/1PsqBMAwclnxsEewdJkRhdguz98eZsBIL/view?usp=drive_link,
-https://drive.google.com/file/d/1L1y9n3D9BGMr0QvFKFQFyzrglnlWUKss/view?usp=drive_link
+- **Live Demo:**https://youtu.be/RR_cQGi4ZjU
 
 ---
 
