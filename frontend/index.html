@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blanket Run</title>
+<style>
+  :root {
+    --bg: #f4f7fb; --card: #ffffff; --ink: #16222e; --muted: #5d6b7a; --line: #dbe3ec;
+    --accent: #2f6fed; --good: #1f8a4c; --warn: #b4690e; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #10161d; --card: #18212b; --ink: #e8eef5; --muted: #9aa9b9; --line: #2a3644;
+      --accent: #6c9cff; --good: #4cc283; --warn: #e0a24a; --bad: #ef7a6d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); line-height: 1.5; }
+  header { padding: 24px 16px 8px; max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 1.8rem; }
+  .sub { color: var(--muted); margin: 4px 0 16px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 16px 48px; }
+  .who { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+  h2 { font-size: 1.15rem; margin: 0 0 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 14px; margin-bottom: 12px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 0.9rem; }
+  .badge { font-size: 0.75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+           border: 1px solid currentColor; }
+  .AVAILABLE { color: var(--good); } .CLAIMED { color: var(--warn); }
+  .bar { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; background: var(--accent); }
+  input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px;
+                          border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  button { cursor: pointer; background: var(--accent); color: #fff; border: none; font-weight: 600; }
+  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+  details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  form { display: grid; gap: 8px; margin-top: 10px; }
+  .empty { color: var(--muted); }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 90%;
+           background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px;
+           display: none; z-index: 10; }
+  #banner { display: none; background: var(--bad); color: #fff; padding: 10px 14px;
+            border-radius: 10px; margin-bottom: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Blanket Run</h1>
+  <p class="sub">Donated blankets and jackets, matched to shelters that need them. Claim a bundle, pick it up, deliver it.</p>
+</header>
+
+<main>
+  <div id="banner"></div>
+
+  <div class="who">
+    <label for="volunteer"><strong>Your name:</strong></label>
+    <input id="volunteer" placeholder="e.g. Asha" maxlength="40">
+  </div>
+
+  <div class="grid">
+    <section>
+      <h2>Bundles at collection points</h2>
+      <div id="bundles"><p class="empty">Loading...</p></div>
+      <details>
+        <summary>Add a bundle</summary>
+        <form id="bundleForm">
+          <input name="collection_point" placeholder="Collection point" required maxlength="80">
+          <input name="qty" type="number" min="1" step="1" placeholder="Number of blankets" required>
+          <input name="description" placeholder="Description (optional)" maxlength="120">
+          <button type="submit">Add bundle</button>
+        </form>
+      </details>
+    </section>
+
+    <section>
+      <h2>Shelter needs</h2>
+      <div id="needs"><p class="empty">Loading...</p></div>
+      <details>
+        <summary>Add a shelter request</summary>
+        <form id="needForm">
+          <input name="shelter_name" placeholder="Shelter name" required maxlength="80">
+          <input name="requested" type="number" min="1" step="1" placeholder="Blankets needed" required>
+          <button type="submit">Add request</button>
+        </form>
+      </details>
+    </section>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const API_URL = location.hostname.endsWith("amazonaws.com")
+  ? ""
+  : "https://zy3don5230.execute-api.ap-south-1.amazonaws.com";
+const POLL_MS = 8000;
+
+const $ = (id) => document.getElementById(id);
+const state = { needs: [], bundles: [] };
+const picked = {};          // bundle_id -> need_id chosen in the dropdown
+let busy = false;
+
+// ---------- small helpers ----------
+function esc(value) {
+  const div = document.createElement("div");
+  div.textContent = String(value == null ? "" : value);
+  return div.innerHTML;
+}
+
+function uuid() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+}
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.style.display = "block";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.style.display = "none"; }, 4500);
+}
+
+function getMine() {
+  try { return JSON.parse(localStorage.getItem("myClaims") || "{}"); }
+  catch (e) { return {}; }
+}
+function saveMine(mine) {
+  try { localStorage.setItem("myClaims", JSON.stringify(mine)); } catch (e) { /* ignore */ }
+}
+
+async function api(path, method, body) {
+  const options = { method: method || "GET" };
+  if (body !== undefined) {
+    options.headers = { "content-type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch(API_URL + path, options);
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+  return { ok: res.ok, status: res.status, data: data };
+}
+
+// ---------- loading ----------
+async function load() {
+  try {
+    const [needs, bundles] = await Promise.all([api("/needs"), api("/bundles")]);
+    if (!needs.ok || !bundles.ok) throw new Error("Bad response");
+    state.needs = needs.data.needs || [];
+    state.bundles = bundles.data.bundles || [];
+    $("banner").style.display = "none";
+
+    // Forget claims that no longer exist (expired or released elsewhere)
+    const mine = getMine();
+    Object.keys(mine).forEach((claimId) => {
+      const stillThere = state.bundles.some(
+        (b) => b.status === "CLAIMED" && b.claim_id === claimId
+      );
+      if (!stillThere) delete mine[claimId];
+    });
+    saveMine(mine);
+
+    const active = document.activeElement;
+    const choosing = active && active.matches && active.matches("select[data-bundle]");
+    renderNeeds();
+    if (!choosing) renderBundles();
+  } catch (e) {
+    $("banner").textContent =
+      "Cannot reach the server. Check the API URL and the CORS settings in API Gateway.";
+    $("banner").style.display = "block";
+  }
+}
+
+// ---------- rendering ----------
+function renderNeeds() {
+  const box = $("needs");
+  if (!state.needs.length) {
+    box.innerHTML = '<p class="empty">No shelter requests yet. Add one below.</p>';
+    return;
+  }
+  box.innerHTML = state.needs.map((n) => {
+    const requested = Number(n.requested) || 0;
+    const remaining = Number(n.remaining) || 0;
+    const covered = requested ? Math.round(((requested - remaining) / requested) * 100) : 0;
+    return `
+      <div class="card">
+        <div class="row"><strong>${esc(n.shelter_name)}</strong>
+          <span class="muted">${esc(remaining)} of ${esc(requested)} still needed</span></div>
+        <div class="bar"><div style="width:${covered}%"></div></div>
+      </div>`;
+  }).join("");
+}
+
+function renderBundles() {
+  const box = $("bundles");
+  if (!state.bundles.length) {
+    box.innerHTML = '<p class="empty">No bundles yet. Add one below.</p>';
+    return;
+  }
+  const mine = getMine();
+  const sorted = state.bundles.slice().sort((a, b) =>
+    (a.status === "AVAILABLE" ? 0 : 1) - (b.status === "AVAILABLE" ? 0 : 1));
+
+  box.innerHTML = sorted.map((b) => {
+    const qty = Number(b.qty) || 0;
+    let body = "";
+
+    if (b.status === "AVAILABLE") {
+      const options = state.needs.filter((n) => Number(n.remaining) >= qty);
+      if (!options.length) {
+        body = '<p class="muted">No shelter currently needs this many blankets.</p>';
+      } else {
+        const chosen = options.some((n) => n.need_id === picked[b.bundle_id])
+          ? picked[b.bundle_id] : options[0].need_id;
+        picked[b.bundle_id] = chosen;
+        body = `
+          <div class="actions">
+            <select data-bundle="${esc(b.bundle_id)}" aria-label="Deliver to shelter">
+              ${options.map((n) => `<option value="${esc(n.need_id)}" ${n.need_id === chosen ? "selected" : ""}>
+                ${esc(n.shelter_name)} (needs ${esc(n.remaining)})</option>`).join("")}
+            </select>
+            <button data-action="claim" data-id="${esc(b.bundle_id)}">Claim this bundle</button>
+          </div>`;
+      }
+    } else if (mine[b.claim_id]) {
+      const entry = mine[b.claim_id];
+      body = entry.confirmed
+        ? '<p class="muted">You confirmed this pickup. Thank you!</p>'
+        : `<p class="muted">Your claim. Pick up within <strong class="lease" data-lease="${esc(b.lease_expires)}"></strong>, then confirm.</p>
+           <div class="actions">
+             <button data-action="confirm" data-id="${esc(b.claim_id)}">Confirm pickup</button>
+             <button class="ghost" data-action="release" data-id="${esc(b.claim_id)}">Release</button>
+           </div>`;
+    } else {
+      body = '<p class="muted">Claimed by another volunteer.</p>';
+    }
+
+    return `
+      <div class="card">
+        <div class="row"><strong>${esc(b.collection_point)}</strong>
+          <span class="badge ${esc(b.status)}">${esc(b.status)}</span></div>
+        <div class="muted">${esc(qty)} blankets${b.description ? " · " + esc(b.description) : ""}</div>
+        ${body}
+      </div>`;
+  }).join("");
+  tick();
+}
+
+function tick() {
+  document.querySelectorAll(".lease").forEach((el) => {
+    const left = Number(el.dataset.lease) - Math.floor(Date.now() / 1000);
+    el.textContent = left > 0 ? Math.floor(left / 60) + "m " + (left % 60) + "s" : "expired";
+  });
+}
+setInterval(tick, 1000);
+
+// ---------- actions ----------
+async function claim(bundleId) {
+  const name = $("volunteer").value.trim();
+  if (!name) { toast("Please enter your name first."); $("volunteer").focus(); return; }
+  const bundle = state.bundles.find((b) => b.bundle_id === bundleId);
+  const needId = picked[bundleId];
+  if (!bundle || !needId) return;
+
+  const claimId = uuid();
+  const res = await api("/claims", "POST", {
+    claim_id: claimId, bundle_id: bundleId, need_id: needId, volunteer_id: name,
+  });
+
+  if (res.status === 201) {
+    const mine = getMine();
+    mine[claimId] = { bundle_id: bundleId, confirmed: false };
+    saveMine(mine);
+    toast("Claimed! Pick it up within 15 minutes and confirm.");
+  } else if (res.data.error === "ALREADY_CLAIMED") {
+    toast("Someone else just claimed this bundle.");
+  } else if (res.data.error === "NEED_EXCEEDED") {
+    toast("That shelter's need just changed. Please choose another.");
+  } else if (res.data.error === "TRY_AGAIN") {
+    toast("Many people are claiming right now. Please try again.");
+  } else {
+    toast(res.data.message || "Something went wrong.");
+  }
+  await load();
+}
+
+async function confirmClaim(claimId) {
+  const res = await api("/claims/" + encodeURIComponent(claimId) + "/confirm", "POST", {});
+  if (res.ok) {
+    const mine = getMine();
+    if (mine[claimId]) mine[claimId].confirmed = true;
+    saveMine(mine);
+    toast("Pickup confirmed.");
+  } else {
+    toast("This claim is no longer active (the 15 minutes may have run out).");
+  }
+  await load();
+}
+
+async function releaseClaim(claimId) {
+  const res = await api("/claims/" + encodeURIComponent(claimId) + "/release", "POST", {});
+  toast(res.ok ? "Claim released." : "This claim is no longer active.");
+  await load();
+}
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button || busy) return;
+  busy = true;
+  button.disabled = true;
+  try {
+    const { action, id } = button.dataset;
+    if (action === "claim") await claim(id);
+    if (action === "confirm") await confirmClaim(id);
+    if (action === "release") await releaseClaim(id);
+  } catch (e) {
+    toast("Network error. Please try again.");
+  } finally {
+    busy = false;
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.matches("select[data-bundle]")) {
+    picked[event.target.dataset.bundle] = event.target.value;
+  }
+});
+
+$("bundleForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = new FormData(form);
+  const body = {
+    collection_point: data.get("collection_point").trim(),
+    qty: parseInt(data.get("qty"), 10),
+  };
+  const description = data.get("description").trim();
+  if (description) body.description = description;
+  const res = await api("/bundles", "POST", body);
+  if (res.ok) { form.reset(); toast("Bundle added."); await load(); }
+  else toast(res.data.message || "Could not add the bundle.");
+});
+
+$("needForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = new FormData(form);
+  const res = await api("/needs", "POST", {
+    shelter_name: data.get("shelter_name").trim(),
+    requested: parseInt(data.get("requested"), 10),
+  });
+  if (res.ok) { form.reset(); toast("Request added."); await load(); }
+  else toast(res.data.message || "Could not add the request.");
+});
+
+// remember the volunteer's name on this device
+try { $("volunteer").value = localStorage.getItem("volunteerName") || ""; } catch (e) { /* ignore */ }
+$("volunteer").addEventListener("input", () => {
+  try { localStorage.setItem("volunteerName", $("volunteer").value); } catch (e) { /* ignore */ }
+});
+
+load();
+setInterval(load, POLL_MS);
+</script>
+</body>
+</html>

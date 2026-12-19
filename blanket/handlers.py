@@ -3,6 +3,7 @@
 api_handler    - serves the HTTP API (API Gateway HTTP API, payload format 2.0)
 expire_handler - runs on an EventBridge schedule and releases expired claims
 """
+import os
 import json
 import uuid
 from decimal import Decimal
@@ -82,6 +83,16 @@ def positive_int(value, name):
 
 
 # ---------- routes ----------
+def serve_page(event):
+    """Serve the dashboard so the app is available from the same HTTPS origin as the API."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "index.html"), encoding="utf-8") as page:
+        html = page.read()
+    return {
+        "statusCode": 200,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache"},
+        "body": html,
+    }
 
 def list_bundles(event):
     return respond(200, {"bundles": scan_all(tables.BUNDLES)})
@@ -171,6 +182,8 @@ def release_claim(event):
 
 
 ROUTES = {
+    "GET /": serve_page,
+    "GET /bundles": list_bundles,
     "GET /bundles": list_bundles,
     "POST /bundles": create_bundle,
     "GET /needs": list_needs,
